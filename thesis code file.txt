@@ -599,106 +599,108 @@ save(lasso_cv, enet_cv, ridge_cv, rf_model, lasso_genes, enet_genes, rf_genes,
      file = P("rds", "HCC_ML_results.RData"))
 cat("Done.\n")
 # =============================================================================
-# 05_validation_GSE77509.R
-# Test the trained models on the independent dataset GSE77509 (paper Fig 4)
-# Requires rds/GSE77509_matrix.rds from 05a_load_GSE77509_raw.R (unchanged).
+# 05_validation_GSE77509_matched.R   (replaces 05_validation_GSE77509.R and 05a)
+# External validation on GSE77509 using ONLY genes that can be matched.
+#   * no value is assigned to unmatched genes (they are excluded, not set to zero)
+#   * GSE77509 values are size-factor-normalised counts -> log2(x + 1)
+#     (TCGA: RSEM log2(x + 1), used as downloaded)
+#   * models are retrained on the shared genes with the ORIGINAL TCGA training split
+#   * analysis A: log2 scale as is | analysis B: genes z-scored within each dataset
+# Output: results/GSE77509_gene_matching_final.csv, GSE77509_unmatched_genes.csv,
+#         GSE77509_validation_matched_genes.csv, figures/Fig4_Validation_ROC_matched_genes.pdf
+# Run in a FRESH R session (do not restore .RData).
 # =============================================================================
 .libPaths(c("D:/Bioinfo/R/library", .libPaths()))
+library(ggplot2); library(gridExtra)            # load first (avoids namespace conflicts)
 source("D:/Bioinfo/scripts/config.R")
-library(Biobase)
-library(GEOquery)
-library(limma)
-library(pROC)
-library(ggplot2)
-library(gridExtra)
-library(dplyr)
-library(glmnet)
-library(randomForest)
+suppressPackageStartupMessages({
+  library(dplyr); library(glmnet); library(randomForest); library(pROC)
+  library(AnnotationDbi); library(org.Hs.eg.db)
+})
+load(P("rds", "HCC_ML_results.RData"))          # models, X_train_mat, y_train, y_train_num, ...
 
-load(P("rds", "HCC_ML_results.RData"))
-gse <- readRDS(P("rds", "GSE77509_eset.rds"))
+# ---- 1. read the per-sample files (Ensembl ID, size-factor-normalised count) ------------
+fs <- list.files(P("data/raw", "GSE77509", "raw"), pattern = "^GSM", full.names = TRUE)
+rd <- lapply(fs, function(f) read.delim(f, header = TRUE, check.names = FALSE))
+ids <- rd[[1]][, 1]; stopifnot(all(sapply(rd, function(d) identical(d[, 1], ids))))
+M <- sapply(rd, function(d) d[, 2]); rownames(M) <- sub("\\..*$", "", ids)
+colnames(M) <- sub("_.*$", "", basename(fs))
+tok <- sub("^GSM[0-9]+_([A-Za-z]+)[0-9]*.*$", "\\1", basename(fs)); names(tok) <- colnames(M)
+cat("Samples by label (N = normal, T = primary tumour, P = PVTT):\n"); print(table(tok))
 
-# labels from RAW file names (GSM..._N3... = Normal, GSM..._T3... = Tumor)
-file_groups <- function() {
-  f <- list.files(P("data/raw", "GSE77509", "raw"), pattern = "^GSM")
-  tok <- sub("^GSM[0-9]+_([A-Za-z]+)[0-9]*.*$", "\\1", f)
-  data.frame(gsm = sub("_.*$", "", f), tok = tok,
-             group = ifelse(tok == "N", "Normal", ifelse(tok == "T", "Tumor", NA)))
+# ---- 2. Ensembl -> HGNC symbol; duplicated symbols averaged -------------------------------
+sym <- mapIds(org.Hs.eg.db, keys = rownames(M), keytype = "ENSEMBL", column = "SYMBOL", multiVals = "first")
+cat("Ensembl IDs:", nrow(M), "| mapped:", sum(!is.na(sym)), "| unmapped:", sum(is.na(sym)), "\n")
+ok <- !is.na(sym)
+rs <- rowsum(M[ok, ], group = sym[ok])
+mat_sym <- rs / as.numeric(table(sym[ok])[rownames(rs)])
+mat0 <- log2(mat_sym + 1)                      # values are already library-size normalised
+
+# ---- 3. match model genes: identical symbol, then unique updated symbol -------------------
+model_genes <- colnames(X_train_mat)
+direct <- intersect(rownames(mat_sym), model_genes)
+miss <- setdiff(model_genes, direct)
+al <- suppressMessages(AnnotationDbi::select(org.Hs.eg.db, keys = miss, keytype = "ALIAS", columns = "SYMBOL"))
+al <- al[!is.na(al$SYMBOL), ]
+n_per <- table(al$ALIAS); al <- al[al$ALIAS %in% names(n_per)[n_per == 1], ]      # unambiguous only
+al <- al[al$SYMBOL %in% rownames(mat_sym) & !(al$SYMBOL %in% model_genes), ]
+al <- al[!duplicated(al$SYMBOL), ]
+map_df <- rbind(data.frame(tcga = direct, val = direct, matched_by = "same symbol"),
+                data.frame(tcga = al$ALIAS, val = al$SYMBOL, matched_by = "updated symbol"))
+cat("Direct:", length(direct), "| updated symbol:", nrow(al), "| usable:", nrow(map_df),
+    "of", length(model_genes), "\n")
+
+# ---- 4. drop genes without variation in either dataset (no information, NaN when z-scored) --
+Xtr_all <- X_train_mat[, map_df$tcga]
+Xva_all <- t(mat0[map_df$val, ]); colnames(Xva_all) <- map_df$tcga
+keep_g <- which(apply(Xtr_all, 2, sd) > 0 & apply(Xva_all, 2, sd) > 0)
+cat("Constant in at least one dataset (excluded):", ncol(Xtr_all) - length(keep_g), "\n")
+print(colnames(Xtr_all)[-keep_g])
+Xtr_all <- Xtr_all[, keep_g]; Xva_all <- Xva_all[, keep_g]
+final_map <- map_df[map_df$tcga %in% colnames(Xtr_all), ]
+cat("FINAL genes:", nrow(final_map), "of", length(model_genes),
+    sprintf("(%.1f%%)", 100 * nrow(final_map) / length(model_genes)), "\n")
+write.csv(final_map, P("results", "GSE77509_gene_matching_final.csv"), row.names = FALSE)
+write.csv(data.frame(Gene = setdiff(model_genes, final_map$tcga)),
+          P("results", "GSE77509_unmatched_genes.csv"), row.names = FALSE)
+
+# ---- 5. retrain on shared genes and validate -----------------------------------------------
+lab <- data.frame(gsm = rownames(Xva_all), tok = tok[rownames(Xva_all)])
+sets <- list("Normal vs all tumour (T + PVTT)" = c("N", "T", "P"),
+             "Normal vs primary tumour (T)" = c("N", "T"), "Normal vs PVTT (P)" = c("N", "P"))
+w <- ifelse(y_train_num == 1, 0.5 / mean(y_train_num == 1), 0.5 / mean(y_train_num == 0))
+run <- function(Xtr, Xva, tag) {
+  n_min <- min(table(y_train)); out <- list()
+  fit <- function(a) { set.seed(SEED)
+    cv.glmnet(Xtr, y_train_num, alpha = a, family = "binomial", type.measure = "auc", weights = w, nfolds = 10) }
+  mods <- list(Lasso = fit(1), ElasticNet = fit(0.5), Ridge = fit(0))
+  set.seed(SEED)
+  rf <- randomForest(x = Xtr, y = y_train, ntree = 500, sampsize = c(n_min, n_min), strata = y_train)
+  pr <- c(lapply(mods, function(m) as.numeric(predict(m, newx = Xva, s = "lambda.min", type = "response"))),
+          list(RandomForest = predict(rf, newdata = Xva, type = "prob")[, "Tumor"]))
+  for (s in names(sets)) { k <- lab$tok %in% sets[[s]]; y <- as.numeric(lab$tok[k] != "N")
+    for (m in names(pr)) {
+      out[[length(out) + 1]] <- data.frame(Analysis = tag, Comparison = s, Model = m,
+        AUC = round(as.numeric(auc(roc(y, pr[[m]][k], quiet = TRUE))), 4),
+        n_normal = sum(y == 0), n_tumour = sum(y == 1), GenesUsed = ncol(Xtr)) } }
+  list(tab = bind_rows(out), pr = pr)
 }
+A <- run(Xtr_all, Xva_all, "A: matched genes, log2 scale as-is")
+B <- run(scale(Xtr_all), scale(Xva_all), "B: matched genes, z-scored within each dataset")
+res <- bind_rows(A$tab, B$tab); print(as.data.frame(res), row.names = FALSE)
+write.csv(res, P("results", "GSE77509_validation_matched_genes.csv"), row.names = FALSE)
 
-expr <- Biobase::exprs(gse); feat <- Biobase::fData(gse); from_raw <- FALSE
-if (nrow(expr) == 0 && file.exists(P("rds", "GSE77509_matrix.rds"))) {   # RNA-seq: matrix built by 05a
-  expr <- readRDS(P("rds", "GSE77509_matrix.rds"))
-  gse  <- gse[, Biobase::sampleNames(gse) %in% colnames(expr)]
-  expr <- expr[, Biobase::sampleNames(gse), drop = FALSE]
-  from_raw <- TRUE
-}
-if (nrow(expr) == 0) stop("GSE77509 has no expression matrix: run 05a_load_GSE77509_raw.R first.")
-
-# ---- groups ------------------------------------------------------------------------
-pd   <- Biobase::pData(gse)
-cols <- grep("source_name|characteristics|title", colnames(pd), value = TRUE)
-src  <- apply(pd[, cols, drop = FALSE], 1, paste, collapse = " ")
-is_normal <- grepl("non-?tumou?r|adjacent|normal|para-?cancer|para-?tumou?r|benign|control",
-                   src, ignore.case = TRUE)           # check normal terms first: "non-tumor" contains "tumor"
-is_tumor  <- !is_normal & grepl("tumou?r|HCC|cancer|carcinoma", src, ignore.case = TRUE)
-group <- ifelse(is_tumor, "Tumor", ifelse(is_normal, "Normal", NA))
-if (anyNA(group) || length(unique(group)) < 2) {
-  fg <- file_groups(); group <- fg$group[match(Biobase::sampleNames(gse), fg$gsm)]
-  cat("Labels taken from the RAW file names (N = Normal, T = Tumor):\n"); print(table(fg$tok))
-}
-if (anyNA(group) || length(unique(group)) < 2) stop("Could not label all GSE77509 samples as Tumor/Normal.")
-outcome <- factor(group); print(table(outcome))
-
-# ---- gene symbols, scale ------------------------------------------------------------
-if (from_raw) {
-  sym <- rownames(expr)
-} else {
-  sym_col <- colnames(feat)[grep("symbol", colnames(feat), ignore.case = TRUE)[1]]
-  if (is.na(sym_col)) stop("No gene-symbol column in Biobase::fData(gse).")
-  sym <- feat[[sym_col]]
-}
-ok  <- !is.na(sym) & sym != ""
-df  <- as.data.frame(expr[ok, ]); df$Gene <- sym[ok]
-agg <- df %>% group_by(Gene) %>% summarise(across(everything(), mean), .groups = "drop")
-mat <- as.matrix(agg[, -1]); rownames(mat) <- agg$Gene
-if (max(mat, na.rm = TRUE) > 50) mat <- log2(mat + 1)       # same log2 scale as TCGA
-mat <- normalizeBetweenArrays(mat, method = "quantile")
-
-# ---- align to training features -------------------------------------------------------
-feature_genes <- colnames(X_train_mat)
-common <- intersect(rownames(mat), feature_genes)
-cat("Model genes found in GSE77509:", length(common), "of", length(feature_genes), "\n")
-val <- t(mat[common, ])
-miss <- setdiff(feature_genes, common)
-if (length(miss))
-  val <- cbind(val, matrix(0, nrow(val), length(miss), dimnames = list(rownames(val), miss)))
-val <- val[, feature_genes, drop = FALSE]
-y_val <- as.numeric(outcome == "Tumor")
-
-# ---- predictions and ROC -----------------------------------------------------------------
-p_lasso <- as.numeric(predict(lasso_cv, newx = val, s = "lambda.min", type = "response"))
-p_enet  <- as.numeric(predict(enet_cv,  newx = val, s = "lambda.min", type = "response"))
-p_rf    <- predict(rf_model, newdata = val, type = "prob")[, "Tumor"]
-roc_l <- roc(y_val, p_lasso, quiet = TRUE); roc_e <- roc(y_val, p_enet, quiet = TRUE)
-roc_r <- roc(y_val, p_rf, quiet = TRUE)
-cat("GSE77509 AUC | Lasso:", round(auc(roc_l), 4), "| ElasticNet:", round(auc(roc_e), 4),
-    "| RF:", round(auc(roc_r), 4), "\n")
-
-plot_roc <- function(r, title) {
+# ---- 6. figure (analysis A, normal vs all tumour) ------------------------------------------
+k <- lab$tok %in% sets[[1]]; y <- as.numeric(lab$tok[k] != "N")
+plot_roc <- function(p, title) { r <- roc(y, p[k], quiet = TRUE)
   d <- data.frame(FPR = 1 - r$specificities, TPR = r$sensitivities); d <- d[order(d$FPR, d$TPR), ]
   ggplot(d, aes(FPR, TPR)) + geom_step(colour = "#E74C3C", linewidth = 1.2) + geom_abline(colour = "grey60") +
-    annotate("text", x = 0.68, y = 0.06, size = 3.5, label = paste0("AUC: ", round(as.numeric(auc(r)), 3))) +
-    labs(title = title, x = "1 - Specificity", y = "Sensitivity") +
-    theme_bw() + theme(plot.title = element_text(hjust = 0.5, face = "bold"), panel.grid = element_blank())
-}
-g <- grid.arrange(plot_roc(roc_r, "ROC of Random.Forest"), plot_roc(roc_l, "ROC of Lasso"),
-                  plot_roc(roc_e, "ROC of ElasticNet"), ncol = 3)
-ggsave(P("figures", "Fig4_Validation_ROC.pdf"), g, width = 12, height = 4, dpi = 300)
-write.csv(data.frame(Model = c("Lasso", "ElasticNet", "RandomForest"),
-                     AUC = c(auc(roc_l), auc(roc_e), auc(roc_r)),
-                     GenesFound = length(common), GenesTotal = length(feature_genes)),
-          P("results", "GSE77509_validation_AUC.csv"), row.names = FALSE)
+    annotate("text", x = 0.68, y = 0.06, size = 3.5, label = paste0("AUC: ", round(as.numeric(auc(r)), 4))) +
+    labs(title = title, x = "1 - Specificity", y = "Sensitivity") + theme_bw() +
+    theme(plot.title = element_text(hjust = 0.5, face = "bold"), panel.grid = element_blank()) }
+g <- grid.arrange(plot_roc(A$pr$RandomForest, "Random Forest"), plot_roc(A$pr$Lasso, "Lasso"),
+                  plot_roc(A$pr$ElasticNet, "Elastic Net"), ncol = 3)
+ggsave(P("figures", "Fig4_Validation_ROC_matched_genes.pdf"), g, width = 12, height = 4, dpi = 300)
 cat("Done.\n")
 # =============================================================================
 # 07_hub_genes_immune.R
