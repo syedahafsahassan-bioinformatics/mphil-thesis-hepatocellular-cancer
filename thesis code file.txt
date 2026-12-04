@@ -1175,3 +1175,109 @@ pheatmap(avg, scale = "row", color = colorRampPalette(c("#4575B4", "white", "#D7
          main = "Hub-gene expression by cell type")
 dev.off()
 cat("Done.\n")
+# =============================================================================
+# 12_pseudobulk_hub_genes.R
+# Sample-level (pseudobulk) Tumour vs Normal test for the three hub genes.
+#
+# Why: cell-level Wilcoxon tests (script 09) treat cells as independent, but cells are
+# nested within the 10 samples (5 tumour, 5 normal). Here the SAMPLE is the unit:
+# raw counts are summed per sample within each immune cell type, and tested with
+# edgeR quasi-likelihood (TMM normalisation, design ~ group).
+#
+# Reads  : rds/GSE299340_annotated.rds   (read only; the object is NOT modified or saved)
+# Writes : results/pseudobulk_*.csv, figures/Fig_pseudobulk_hub_genes.pdf   (new files only)
+# Does not change any earlier output, so scripts 07-09 and their tables stay valid.
+# Run in a FRESH R session.
+# =============================================================================
+.libPaths(c("D:/Bioinfo/R/library", .libPaths()))
+library(ggplot2)                                   # load first (avoids namespace conflicts)
+source("D:/Bioinfo/scripts/config.R")
+suppressPackageStartupMessages({library(Seurat); library(Matrix); library(edgeR); library(dplyr)})
+set.seed(SEED)
+
+# ---- settings ----------------------------------------------------------------
+hub_genes    <- c("F13A1", "MARCO", "SIGLEC11")
+immune_types <- c("T_cells", "NK_cell", "B_cell", "Macrophage", "Monocyte", "Neutrophils")
+sample_col   <- "sample"       # metadata column with the sample ID (checked below)
+min_cells    <- 20             # minimum cells of that type for a sample to be used
+min_per_grp  <- 3              # minimum samples per group for a cell type to be tested
+
+combined <- readRDS(P("rds", "GSE299340_annotated.rds"))
+DefaultAssay(combined) <- "RNA"
+combined <- tryCatch(JoinLayers(combined), error = function(e) combined)
+md <- combined@meta.data
+stopifnot(all(c(sample_col, "group", "cell_type") %in% colnames(md)))
+cnt <- GetAssayData(combined, assay = "RNA", layer = "counts")       # raw counts, genes x cells
+rm(combined); gc()
+
+# each sample must belong to exactly one group
+sg <- unique(md[, c(sample_col, "group")])
+stopifnot(!any(duplicated(sg[[sample_col]])))
+cat("Samples per group:\n"); print(table(sg$group))
+write.csv(as.data.frame(table(Sample = md[[sample_col]], CellType = md$cell_type)),
+          P("results", "pseudobulk_cells_per_sample_celltype.csv"), row.names = FALSE)
+
+# ---- pseudobulk test for each immune cell type ----------------------------------
+res_all <- list(); logcpm_all <- list(); n_info <- list()
+for (ct in immune_types) {
+  cells <- rownames(md)[md$cell_type == ct]
+  smp   <- factor(md[cells, sample_col])
+  n_c   <- table(smp)
+  use   <- names(n_c)[n_c >= min_cells]
+  grp   <- sg$group[match(use, sg[[sample_col]])]
+  n_t <- sum(grp == "Tumor"); n_n <- sum(grp == "Normal")
+  n_info[[ct]] <- data.frame(CellType = ct, Samples_Tumor = n_t, Samples_Normal = n_n)
+  if (n_t < min_per_grp || n_n < min_per_grp) {
+    cat(ct, ": not tested (tumour samples =", n_t, ", normal samples =", n_n, ")\n"); next }
+
+  keep_cells <- cells[as.character(smp) %in% use]
+  sm <- sparse.model.matrix(~ 0 + factor(md[keep_cells, sample_col], levels = use))
+  colnames(sm) <- use
+  pb <- as.matrix(cnt[, keep_cells] %*% sm)                          # genes x samples (summed counts)
+  grp <- factor(grp, levels = c("Normal", "Tumor"))
+
+  y <- DGEList(counts = pb, group = grp)
+  keep_g <- filterByExpr(y, group = grp)
+  y <- y[keep_g, , keep.lib.sizes = FALSE]
+  y <- calcNormFactors(y)
+  design <- model.matrix(~ grp)
+  y <- estimateDisp(y, design)
+  fit <- glmQLFit(y, design, robust = TRUE)
+  tt <- topTags(glmQLFTest(fit, coef = 2), n = Inf)$table            # Tumor vs Normal
+  tt$gene <- rownames(tt); tt$CellType <- ct
+  tt$Samples_Tumor <- n_t; tt$Samples_Normal <- n_n
+  res_all[[ct]] <- tt
+
+  lc <- cpm(y, log = TRUE, prior.count = 1)
+  h <- intersect(hub_genes, rownames(lc))
+  if (length(h))
+    logcpm_all[[ct]] <- data.frame(CellType = ct, Sample = rep(colnames(lc), each = length(h)),
+                                   Group = rep(as.character(grp), each = length(h)),
+                                   gene = rep(h, times = ncol(lc)), logCPM = as.vector(lc[h, ]))
+  cat(ct, ": tested", nrow(y), "genes in", n_t, "tumour vs", n_n, "normal samples\n")
+}
+
+res <- bind_rows(res_all)
+hub_res <- res %>% filter(gene %in% hub_genes) %>%
+  transmute(CellType, gene, log2FC_Tumor_vs_Normal = round(logFC, 3), logCPM = round(logCPM, 2),
+            PValue = signif(PValue, 3), FDR_genomewide = signif(FDR, 3), Samples_Tumor, Samples_Normal)
+cat("\nHub genes, sample-level (pseudobulk) Tumour vs Normal:\n"); print(as.data.frame(hub_res))
+cat("\nHub genes missing from a cell type = removed by the low-count filter (not tested).\n")
+
+write.csv(bind_rows(n_info), P("results", "pseudobulk_samples_per_celltype.csv"), row.names = FALSE)
+write.csv(hub_res, P("results", "pseudobulk_hub_genes_edgeR.csv"), row.names = FALSE)
+write.csv(res, P("results", "pseudobulk_all_genes_edgeR.csv"), row.names = FALSE)
+
+# ---- figure: sample-level logCPM of each hub gene in macrophages -------------------
+lc <- bind_rows(logcpm_all)
+if (nrow(lc)) {
+  p <- ggplot(lc[lc$CellType == "Macrophage", ], aes(Group, logCPM, colour = Group)) +
+    geom_point(size = 3, position = position_jitter(width = 0.08, height = 0)) +
+    stat_summary(fun = median, geom = "crossbar", width = 0.5, colour = "black", linewidth = 0.3) +
+    facet_wrap(~ gene, scales = "free_y") +
+    scale_colour_manual(values = c(Tumor = "#E74C3C", Normal = "#3498DB")) +
+    labs(x = NULL, y = "log2 CPM (pseudobulk, one point per sample)") +
+    theme_bw() + theme(legend.position = "none", panel.grid = element_blank())
+  ggsave(P("figures", "Fig_pseudobulk_hub_genes.pdf"), p, width = 8, height = 3.5)
+}
+cat("Done.\n")
