@@ -959,7 +959,7 @@ cat("Top 3 hub genes for Fig 10/11:", paste(top3, collapse = ", "), "\nDone.\n")
 #   * trajectory = Monocyte -> Macrophage (related cells), root chosen on the
 #     principal graph, Fig 11D uses log1p + GAM + Spearman + Moran's I
 #   * Fig 11E = gene modules (as in the paper) + hub-gene heatmap
-# NOTE: untested on your data. Check sample_col and the cell_type names.
+# Run on the final annotated object; see trajectory_file_timestamps.csv
 # =============================================================================
 source("D:/Bioinfo/scripts/config.R")
 library(Seurat)
@@ -1054,8 +1054,8 @@ st3 <- bind_rows(lapply(immune_types, function(ct) {
 }))
 write.csv(st3, P("results", "hub_gene_Tumor_vs_Normal_immune.csv"), row.names = FALSE)
 print(st3)
-# Cell-level Wilcoxon p-values are inflated (cells from one patient are not independent);
-# confirm key hits with pseudobulk per sample (AggregateExpression + DESeq2).
+# Cell-level Wilcoxon p-values are exploratory (cells are nested within samples);
+# sample-level confirmation: see 12_pseudobulk_hub_genes.R (edgeR pseudobulk).
 
 ex <- FetchData(imm, vars = c(hub_top3, "cell_type", "group"))
 summ <- ex %>% pivot_longer(all_of(hub_top3), names_to = "gene", values_to = "expr") %>%
@@ -1072,7 +1072,7 @@ rm(combined, ex); gc()
 sub <- subset(imm, cell_type %in% traj_keep)
 print(table(sub$cell_type, sub$group))
 rm(imm); gc()
-
+set.seed(SEED)
 cds <- as.cell_data_set(sub)
 rowData(cds)$gene_short_name <- rownames(cds)
 rm(sub); gc()
@@ -1182,7 +1182,7 @@ cat("Done.\n")
 # Why: cell-level Wilcoxon tests (script 09) treat cells as independent, but cells are
 # nested within the 10 samples (5 tumour, 5 normal). Here the SAMPLE is the unit:
 # raw counts are summed per sample within each immune cell type, and tested with
-# edgeR quasi-likelihood (TMM normalisation, design ~ group).
+# edgeR quasi-likelihood (TMM normalisation, design ~ group).DESeq2
 #
 # Reads  : rds/GSE299340_annotated.rds   (read only; the object is NOT modified or saved)
 # Writes : results/pseudobulk_*.csv, figures/Fig_pseudobulk_hub_genes.pdf   (new files only)
@@ -1219,6 +1219,7 @@ write.csv(as.data.frame(table(Sample = md[[sample_col]], CellType = md$cell_type
 
 # ---- pseudobulk test for each immune cell type ----------------------------------
 res_all <- list(); logcpm_all <- list(); n_info <- list()
+filt_info <- list()
 for (ct in immune_types) {
   cells <- rownames(md)[md$cell_type == ct]
   smp   <- factor(md[cells, sample_col])
@@ -1249,6 +1250,7 @@ for (ct in immune_types) {
   res_all[[ct]] <- tt
 
   lc <- cpm(y, log = TRUE, prior.count = 1)
+  filt_info[[ct]] <- data.frame(CellType = ct, Gene = hub_genes, Tested = hub_genes %in% rownames(y))
   h <- intersect(hub_genes, rownames(lc))
   if (length(h))
     logcpm_all[[ct]] <- data.frame(CellType = ct, Sample = rep(colnames(lc), each = length(h)),
@@ -1267,7 +1269,7 @@ cat("\nHub genes missing from a cell type = removed by the low-count filter (not
 write.csv(bind_rows(n_info), P("results", "pseudobulk_samples_per_celltype.csv"), row.names = FALSE)
 write.csv(hub_res, P("results", "pseudobulk_hub_genes_edgeR.csv"), row.names = FALSE)
 write.csv(res, P("results", "pseudobulk_all_genes_edgeR.csv"), row.names = FALSE)
-
+write.csv(bind_rows(filt_info), P("results", "pseudobulk_hub_genes_tested_or_filtered.csv"), row.names = FALSE)
 # ---- figure: sample-level logCPM of each hub gene in macrophages -------------------
 lc <- bind_rows(logcpm_all)
 if (nrow(lc)) {
