@@ -1,5 +1,5 @@
 Code for the thesis "integration machine learning and WGCNA for scRNA analysis to identify immune cells in hepatocellular cancer" (hepatocellular carcinoma, multi-omics analysis).
-Author: Hafsa Hassan, Forman Christian College. Version: thesis
+Author: Hafsa Hassan Syeda, Forman Christian College. Version: thesis
 
 - Thesis data and output tables (Zenodo): [DOI of the new version]
 
@@ -38,17 +38,15 @@ Raw data, `.rds` and `.RData` objects are not in this repository. Raw data are d
 | 7 | `07_hub_genes_immune.R` | Hub gene selection |
 | 8 | `08_immune_infiltration_immune.R` | MCP-counter, CIBERSORTx, correlations |
 | 9 | `09_hubgene_scRNA_pseudotime_immune.R` | Single-cell hub-gene statistics and Monocle3 pseudotime |
-| 10 | `10_thesis_results_extraction_v2.R` | Extracts the numbers reported in Chapter 4 |
-| 11 | `11_additional_analyses_optional.R` | Optional additional analyses |
-| 12 | `12_pseudobulk_hub_genes.R` | Optional sample-level (pseudobulk, edgeR) confirmation |
-| 13 | `13_figures_corrected_labels.R` | Group-dependent tables and figures (Fig 10B, Figure 4.29) |
+| 11 | `12_pseudobulk_hub_genes.R` | Optional sample-level (pseudobulk, edgeR) confirmation |
+| 12 | `13_figures_corrected_labels.R` | Group-dependent tables and figures (Fig 10B, Figure 4.29) |
 
 Settings (paths, seed, WGCNA parameters) are in `config.R`. Helper functions are in `R/utils.R`.
 Run each script in a fresh R session, in the order above. CIBERSORTx (step 8) is run on the CIBERSORTx web site: upload `results/HCC_CIBERSORTx_input.txt` and save the output as `results/CIBERSORTx_Job1_Results.csv`.
 
 ## Important notes
 
-- **Sample numbers.** 423 TCGA samples were downloaded; 418 were used for WGCNA, 366 primary tumours for the immune-score correlations, 416 for machine learning (292 training, 124 test) and 371 primary tumours for the bulk hub-gene correlations. See the sample-accounting table in the thesis.
+- **Sample numbers.**- **Sample numbers.** 423 TCGA-LIHC samples were downloaded (371 primary tumour, 2 recurrent tumour, 50 normal). WGCNA used 418 samples (366 primary tumour, 2 recurrent tumour and 50 normal) after 5 outlier primary tumours were removed. The immune-score correlations used the 366 primary tumours. Machine learning used 416 samples (366 tumour and 50 normal; 292 training and 124 test, with 15 normal samples in the test set). The bulk hub-gene correlations used the 371 primary tumours of the saved expression file (421 samples: 371 primary tumour and 50 normal). See the sample-accounting table in the thesis.
 - **Validation is exploratory.** Only genes that could be matched between TCGA and GSE77509 were used. No value is assigned to unmatched genes. The AUC values are not evidence that the model will generalise to other cohorts.
 - **Pipeline independence.** WGCNA and module selection used the full TCGA cohort before the 70:30 split, so the pipeline is not fully independent of the test samples.
 - **Single-cell labels.** Tumour/normal labels of GSE299340 come from the GEO sample descriptions (`data/metadata/GSE299340_sample_groups.csv`). The ten samples are paired samples from five patients. Four of the labels in an earlier version of the object were wrong and were corrected; every tumour-versus-normal single-cell result was recomputed.
