@@ -20,7 +20,8 @@ bioc_pkgs <- c(
   # monocle3 dependencies
   "BiocGenerics", "DelayedArray", "DelayedMatrixStats", "lme4", "S4Vectors",
   "SingleCellExperiment", "SummarizedExperiment", "batchelor", "HDF5Array",
-  "ggrastr", "terra"
+  "ggrastr", "terra", "edgeR", "scDblFinder", "celda", "survival", "survminer"
+  ,gh("DoubletFinder", "chris-mcginnis-ucsf/DoubletFinder")  
 )
 
 need_cran <- setdiff(cran_pkgs, rownames(installed.packages()))
@@ -56,6 +57,7 @@ source("D:/Bioinfo/scripts/config.R")
 library(GEOquery)
 
 # ---- 1. TCGA-LIHC expression (RSEM, log2(x+1), ~21 MB) ----------------------
+#  the network and MCP-counter/CIBERSORTx used the 423-sample file (incl. 2 recurrent tumours); the saved 421-sample file keeps only codes 01 and 11
 expr_url <- "https://tcga-xena-hub.s3.us-east-1.amazonaws.com/download/TCGA.LIHC.sampleMap%2FHiSeqV2.gz"
 expr_gz  <- P("data/raw", "TCGA_LIHC_HiSeqV2.gz")
 if (!file.exists(expr_gz)) download.file(expr_url, expr_gz, mode = "wb")
@@ -80,9 +82,10 @@ saveRDS(clinical_data, P("rds", "TCGA_LIHC_clinical.rds"))
 # ---- 3. GSE77509 (validation) ----------------------------------------------
 gse77509 <- getGEO("GSE77509", GSEMatrix = TRUE, getGPL = TRUE,
                    destdir = P("data/raw"))[[1]]
+untar(list.files(P("data/raw","GSE77509"), pattern = "RAW\\.tar$", full.names = TRUE), exdir = P("data/raw","GSE77509","raw"))
 cat("GSE77509:", nrow(exprs(gse77509)), "features x", ncol(exprs(gse77509)), "samples\n")
 if (nrow(exprs(gse77509)) == 0) {
-  message("GSE77509 series matrix has no expression values. Downloading supplementary files instead.")
+  message("GSE77509 files unpacked; 05_validation_GSE77509_matched.R reads them.")
   getGEOSuppFiles("GSE77509", makeDirectory = TRUE, baseDir = P("data/raw"))
   message("Open D:/Bioinfo/data/raw/GSE77509 and tell me the file name; 05_validation.R must read it.")
 }
@@ -128,7 +131,7 @@ rebuild_network <- FALSE
 imm_cor_cutoff  <- 0.4    # min module correlation with ImmuneScore (tumor samples only)
 n_modules       <- 2      # how many immune modules to keep (strongest first)
 gs_cut          <- 0.3    # keep module genes with |GS for ImmuneScore| >= gs_cut
-n_heat          <- 400    # genes in the network heatmap
+n_heat          <- 1000    # genes in the network heatmap
 
 expr_data <- readRDS(P("rds", "TCGA_LIHC_expr.rds"))          # genes x samples (log2 RSEM+1)
 
@@ -410,7 +413,12 @@ enrich_network(go_bp, "GO Biological Process Enrichment Network", P("figures", "
 enrich_network(go_cc, "GO Cellular Component Enrichment Network", P("figures", "Fig2B_GO_CC_network.pdf"))
 enrich_network(go_mf, "GO Molecular Function Enrichment Network", P("figures", "Fig2C_GO_MF_network.pdf"))
 
-# ---- Reactome GSEA (Fig 2D): genes ranked by |GS for ImmuneScore| --------------------
+# ---- Reactome GSEA (Fig 2D): genes ranked by signed gene significance for ImmuneScore
+load(P("rds", "LIHC_WGCNA_results.RData"))                      # gs_immune (named by gene symbol)
+ids <- bitr(names(gs_immune), "SYMBOL", "ENTREZID", OrgDb = org.Hs.eg.db)
+ids <- ids[!duplicated(ids$SYMBOL) & !duplicated(ids$ENTREZID), ]
+ranked <- gs_immune[ids$SYMBOL]; names(ranked) <- ids$ENTREZID
+ranked <- sort(ranked[!is.na(ranked)], decreasing = TRUE)
 set.seed(SEED)
 gsea_reactome <- gsePathway(geneList = ranked, organism = "human",
                             minGSSize = 15, maxGSSize = 500,
@@ -705,8 +713,6 @@ cat("Done.\n")
 # =============================================================================
 # 07_hub_genes_immune.R
 # Hub genes = ML feature genes  ∩  IMMUNE-RESTRICTED scRNA DEGs
-#
-# Logic (differs from the old script, which used DEGs from ALL clusters):
 #   1. DEGs are taken from immune clusters only (T, NK, B, macrophage, monocyte,
 #      neutrophil) and genes that are strong markers of non-immune clusters
 #      (hepatocytes, endothelial, etc.) are removed.
@@ -748,7 +754,7 @@ other_up <- all_markers_deg %>%
   filter(!cluster %in% imm_cl, p_val_adj < 0.05, avg_log2FC > 1) %>% pull(gene) %>% unique()
 imm_deg <- setdiff(imm_up, other_up)
 cat("Immune up-regulated DEGs:", length(imm_up), "| after removing non-immune markers:", length(imm_deg), "\n")
-
+if (length(imm_deg) == length(imm_up)) warning("The non-immune exclusion removed no genes; check GSE299340_cluster_celltypes.csv (one row per cluster).")
 # ---- 2. verify immune enrichment in the raw scRNA data -----------------------
 combined <- readRDS(P("rds", "GSE299340_annotated.rds"))
 DefaultAssay(combined) <- "RNA"
@@ -757,8 +763,7 @@ is_imm <- combined$cell_type %in% immune_types
 cand_all <- intersect(intersect(imm_deg, coexp$Gene), rownames(combined))
 cat("Immune DEGs inside the WGCNA modules:", length(cand_all), "\n")
 if (length(cand_all) < 3)
-  stop("Fewer than 3 immune genes inside the purple/red modules. The tumor modules contain ",
-        "almost no immune genes: lower min_ratio, or raise n_modules / lower imm_cor_cutoff in script 02 to include more modules. ",
+  stop("Fewer than 3 immune genes inside the selected immune modules",
         "Immune modules are chosen by correlation with ImmuneScore.")
 
 ex <- FetchData(combined, vars = cand_all)                 # cells x genes (log-normalised)
@@ -1182,7 +1187,7 @@ cat("Done.\n")
 # Why: cell-level Wilcoxon tests (script 09) treat cells as independent, but cells are
 # nested within the 10 samples (5 tumour, 5 normal). Here the SAMPLE is the unit:
 # raw counts are summed per sample within each immune cell type, and tested with
-# edgeR quasi-likelihood (TMM normalisation, design ~ group).DESeq2
+# edgeR quasi-likelihood (TMM normalisation, design ~ group). 
 #
 # Reads  : rds/GSE299340_annotated.rds   (read only; the object is NOT modified or saved)
 # Writes : results/pseudobulk_*.csv, figures/Fig_pseudobulk_hub_genes.pdf   (new files only)
@@ -1206,6 +1211,7 @@ combined <- readRDS(P("rds", "GSE299340_annotated.rds"))
 DefaultAssay(combined) <- "RNA"
 combined <- tryCatch(JoinLayers(combined), error = function(e) combined)
 md <- combined@meta.data
+stopifnot(all(md$group[md$sample %in% c("291","293","295","297","299")] == "Tumor")).
 stopifnot(all(c(sample_col, "group", "cell_type") %in% colnames(md)))
 cnt <- GetAssayData(combined, assay = "RNA", layer = "counts")       # raw counts, genes x cells
 rm(combined); gc()
@@ -1249,7 +1255,7 @@ for (ct in immune_types) {
   tt$Samples_Tumor <- n_t; tt$Samples_Normal <- n_n
   res_all[[ct]] <- tt
 
-  lc <- cpm(y, log = TRUE, prior.count = 1)
+  lc <- edgeR::cpm(y, log = TRUE, prior.count = 1)
   filt_info[[ct]] <- data.frame(CellType = ct, Gene = hub_genes, Tested = hub_genes %in% rownames(y))
   h <- intersect(hub_genes, rownames(lc))
   if (length(h))
