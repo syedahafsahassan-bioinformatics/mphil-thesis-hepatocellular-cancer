@@ -409,10 +409,11 @@ enrich_network <- function(obj, title, file, top_n = 25, sim_cut = 0.1) {
   ggsave(file, plot = p, width = 12, height = 10, dpi = 300)
   invisible(p)
 }
-enrich_network(go_bp, "GO Biological Process Enrichment Network", P("figures", "Fig2A_GO_BP_network.pdf"), sim_cut = 0.02)
-enrich_network(go_cc, "GO Cellular Component Enrichment Network", P("figures", "Fig2B_GO_CC_network.pdf"))
-enrich_network(go_mf, "GO Molecular Function Enrichment Network", P("figures", "Fig2C_GO_MF_network.pdf"))
-
+for (a in list(list(go_bp, "GO Biological Process Enrichment Network", "Fig2A_GO_BP_network.pdf", 0.02),
+               list(go_cc, "GO Cellular Component Enrichment Network", "Fig2B_GO_CC_network.pdf", 0.1),
+               list(go_mf, "GO Molecular Function Enrichment Network", "Fig2C_GO_MF_network.pdf", 0.1)))
+  tryCatch(enrich_network(a[[1]], a[[2]], P("figures", a[[3]]), sim_cut = a[[4]]),
+           error = function(e) message("Network figure skipped (", a[[3]], "): ", conditionMessage(e)))
 # ---- Reactome GSEA (Fig 2D): genes ranked by signed gene significance for ImmuneScore
 load(P("rds", "LIHC_WGCNA_results.RData"))                      # gs_immune (named by gene symbol)
 ids <- bitr(names(gs_immune), "SYMBOL", "ENTREZID", OrgDb = org.Hs.eg.db)
@@ -1089,8 +1090,7 @@ cat("Top 3 hub genes for Fig 10/11:", paste(top3, collapse = ", "), "\nDone.\n")
 # 09_hubgene_scRNA_pseudotime_immune.R
 # Hub-gene expression in IMMUNE cells (Fig 10) + Monocle3 myeloid trajectory (Fig 11)
 #
-# Changes vs. old script:
-#   * Fig 10 is drawn on immune cells only (as in the paper)
+#    * Fig 10 is drawn on immune cells only 
 #   * a DotPlot on ALL cells shows immune vs non-immune expression
 #   * statistics: immune vs non-immune, immune cell type vs other immune cells,
 #     Tumor vs Normal within each immune cell type
