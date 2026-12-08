@@ -711,6 +711,139 @@ g <- grid.arrange(plot_roc(A$pr$RandomForest, "Random Forest"), plot_roc(A$pr$La
 ggsave(P("figures", "Fig4_Validation_ROC_matched_genes.pdf"), g, width = 12, height = 4, dpi = 300)
 cat("Done.\n")
 # =============================================================================
+# 06_scrna_processing_and_annotation.R   (replaces 06, 06b and 06c)
+# GSE299340 single-cell workflow, in four steps:
+#   0. tumour/normal labels from the GEO sample descriptions -> data/metadata/GSE299340_sample_groups.csv
+#   1. loading, QC, normalisation, Harmony, clustering, t-SNE, markers, SingleR (per cell)
+#      (runs only if rds/GSE299340_seurat.rds does not exist; otherwise that object is loaded)
+#   2. one cell-type label per cluster = label held by most cells of the cluster (majority vote)
+#      -> results/GSE299340_cluster_celltypes.csv (one row per cluster, used by script 07)
+#   3. annotated object: created if missing; if it exists it is compared with the new labels,
+#      and only its tumour/normal labels are corrected if they differ from GEO (old kept in group_old)
+# Settings are those recorded in the saved object GSE299340_annotated.rds, NOT those in config.R.
+# =============================================================================
+.libPaths(c("D:/Bioinfo/R/library", .libPaths()))
+source("D:/Bioinfo/scripts/config.R")
+source(P("R", "utils.R"))
+need_pkg("Seurat", "harmony", "SingleR", "celldex", "ggplot2", "dplyr", "Matrix")
+suppressPackageStartupMessages({library(Seurat); library(ggplot2); library(dplyr)})
+
+# ---- settings used for the saved object ---------------------------------------------
+min_cells_gene <- 3;  min_feat <- 200;  max_feat <- 6000;  max_mt <- 20
+n_var <- 2000;  n_pcs <- 30;  n_dims <- 20;  clust_res <- 0.3
+
+seurat_rds    <- P("rds", "GSE299340_seurat.rds")
+annotated_rds <- P("rds", "GSE299340_annotated.rds")
+
+# ---- STEP 0. sample table from GEO ------------------------------------------------------
+meta <- data.frame(
+  sample    = 291:300,
+  gsm       = paste0("GSM", 9037556:9037565),
+  geo_title = c("CR-Hlg291", "CR-Hlg292", "CR-Hlg293", "CR-Hlg294", "CR-Hlg295",
+                "CR-Hlg296", "CR-Hlq297", "CR-Hlg298", "CR-Hlg299", "CR-Hlg300"),   # as written in GEO
+  patient   = c(5, 5, 3, 3, 4, 4, 2, 2, 1, 1),
+  group     = rep(c("Tumor", "Normal"), 5),
+  geo_tissue = rep(c("Primary hepatocellular carcinoma tissue", "Noncancerous liver tissue"), 5))
+meta <- meta[order(meta$patient, meta$group == "Normal"), ]
+dir.create(P("data/metadata"), showWarnings = FALSE, recursive = TRUE)
+write.csv(meta, P("data/metadata", "GSE299340_sample_groups.csv"), row.names = FALSE)
+print(meta)
+
+# ---- STEP 1. processing workflow (skipped if the Seurat object exists) --------------------
+if (!file.exists(seurat_rds)) {
+  groups  <- meta[order(meta$sample), ]
+  raw_dir <- P("data/raw", "GSE299340", "raw")
+  if (!dir.exists(raw_dir)) {
+    tarf <- P("data/raw", "GSE299340", "GSE299340_RAW.tar"); stopifnot(file.exists(tarf))
+    untar(tarf, exdir = raw_dir)
+  }
+  objs <- list()
+  for (i in seq_len(nrow(groups))) {
+    gsm <- groups$gsm[i]; samp <- as.character(groups$sample[i])
+    mtx  <- list.files(raw_dir, pattern = paste0("^", gsm, ".*matrix\\.mtx\\.gz$"),   full.names = TRUE)
+    bar  <- list.files(raw_dir, pattern = paste0("^", gsm, ".*barcodes\\.tsv\\.gz$"), full.names = TRUE)
+    feat <- list.files(raw_dir, pattern = paste0("^", gsm, ".*features\\.tsv\\.gz$"), full.names = TRUE)
+    if (!length(mtx) || !length(bar) || !length(feat)) stop("Missing 10x files for ", gsm)
+    m <- ReadMtx(mtx = mtx[1], cells = bar[1], features = feat[1], feature.column = 2)
+    m <- m[!duplicated(rownames(m)), , drop = FALSE]
+    colnames(m) <- paste0(samp, "_", colnames(m))
+    obj <- CreateSeuratObject(counts = m, project = samp, min.cells = min_cells_gene, min.features = min_feat)
+    obj$sample <- samp; obj$group <- groups$group[i]; obj$gsm <- gsm      # kept in every cell
+    objs[[samp]] <- obj
+    cat("Loaded", samp, groups$group[i], ncol(obj), "cells\n")
+  }
+  cat("Cells loaded (>= 200 genes):", sum(sapply(objs, ncol)), "(thesis: 80,065)\n")
+
+  merged <- Reduce(function(a, b) merge(a, b), objs)
+  if (exists("JoinLayers", where = asNamespace("Seurat"), inherits = FALSE)) merged <- JoinLayers(merged)
+  merged[["percent.mt"]] <- PercentageFeatureSet(merged, pattern = "^MT-")
+  merged <- subset(merged, subset = nFeature_RNA >= min_feat & nFeature_RNA <= max_feat & percent.mt <= max_mt)
+  cat("After QC:", ncol(merged), "cells (thesis: 70,608)\n")
+
+  merged <- NormalizeData(merged)
+  merged <- FindVariableFeatures(merged, selection.method = "vst", nfeatures = n_var)
+  merged <- ScaleData(merged, vars.to.regress = NULL)
+  merged <- RunPCA(merged, npcs = n_pcs, verbose = FALSE)
+  merged <- harmony::RunHarmony(merged, group.by.vars = "sample", reduction.use = "pca", verbose = FALSE)
+  merged <- FindNeighbors(merged, reduction = "harmony", dims = 1:n_dims)
+  merged <- FindClusters(merged, resolution = clust_res)
+  merged <- RunTSNE(merged, reduction = "harmony", dims = 1:n_dims, check_duplicates = FALSE)
+
+  DefaultAssay(merged) <- "RNA"
+  markers <- FindAllMarkers(merged, only.pos = FALSE, min.pct = 0.25, logfc.threshold = 0.25, verbose = FALSE)
+  write_tbl(markers, "GSE299340_all_markers_deg.csv")
+
+  cat("Running SingleR...\n")
+  ref  <- celldex::HumanPrimaryCellAtlasData()
+  dat  <- GetAssayData(merged, layer = "data")
+  pred <- SingleR::SingleR(test = dat, ref = ref, labels = ref$label.main)
+  merged$singler_label <- pred$labels                      # one label per cell
+  saveRDS(merged, seurat_rds); saveRDS(markers, P("rds", "GSE299340_markers.rds"))
+} else {
+  message("GSE299340_seurat.rds exists: workflow not repeated, object loaded.")
+  merged <- readRDS(seurat_rds)
+  if (!"singler_label" %in% colnames(merged@meta.data)) merged$singler_label <- merged$cell_type  # per-cell labels from step 1
+}
+
+# ---- STEP 2. one label per cluster (majority vote) ------------------------------------------
+tab <- table(cluster = merged$seurat_clusters, singler = merged$singler_label)
+write.csv(as.data.frame(tab), P("results", "GSE299340_cluster_celltype_counts_SingleR.csv"), row.names = FALSE)
+cl <- data.frame(cluster = rownames(tab),
+                 cell_type = colnames(tab)[apply(tab, 1, which.max)],
+                 n_cells = as.integer(rowSums(tab)),
+                 pct_agree = round(100 * apply(tab, 1, max) / rowSums(tab), 1))
+cl <- cl[order(as.integer(as.character(cl$cluster))), ]
+print(cl)                                                  # clusters 0-15, one row each, no Freq column
+write.csv(cl, P("results", "GSE299340_cluster_celltypes.csv"), row.names = FALSE)
+
+merged$cell_type <- cl$cell_type[match(as.character(merged$seurat_clusters), cl$cluster)]
+merged$group     <- meta$group[match(merged$gsm, meta$gsm)]       # corrected GEO-based labels
+stopifnot(!anyNA(merged$cell_type), !anyNA(merged$group))
+
+# ---- STEP 3. annotated object ------------------------------------------------------------------
+if (!file.exists(annotated_rds)) {
+  saveRDS(merged, annotated_rds)
+  message("GSE299340_annotated.rds created.")
+} else {
+  ann <- readRDS(annotated_rds); md <- ann@meta.data
+  common <- intersect(colnames(merged), rownames(md))
+  cat("Cells in the existing annotated object:", nrow(md), "| in the new object:", ncol(merged), "\n")
+  cat("Clusters identical:",  identical(as.character(md[common, "seurat_clusters"]),
+                                        as.character(merged$seurat_clusters[match(common, colnames(merged))])), "\n")
+  cat("Cell types identical:", identical(as.character(md[common, "cell_type"]),
+                                         as.character(merged$cell_type[match(common, colnames(merged))])), "\n")
+  print(table(md$seurat_clusters))                          # existing object: cluster 0 should be 18,664, cluster 15 should be 69
+  new_group <- meta$group[match(ann$gsm, meta$gsm)]
+  if (identical(as.character(ann$group), new_group)) {
+    message("Group labels in the annotated object already match GEO. Nothing changed.")
+  } else {
+    ann$group_old <- ann$group; ann$group <- new_group
+    saveRDS(ann, annotated_rds); message("Group labels corrected and the annotated object saved.")
+  }
+  print(table(ann$sample, ann$group))
+}
+cat("Done.\n")
+# =============================================================================
 # 07_hub_genes_immune.R
 # Hub genes = ML feature genes  ∩  IMMUNE-RESTRICTED scRNA DEGs
 #   1. DEGs are taken from immune clusters only (T, NK, B, macrophage, monocyte,
