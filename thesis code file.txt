@@ -1344,7 +1344,7 @@ combined <- readRDS(P("rds", "GSE299340_annotated.rds"))
 DefaultAssay(combined) <- "RNA"
 combined <- tryCatch(JoinLayers(combined), error = function(e) combined)
 md <- combined@meta.data
-stopifnot(all(md$group[md$sample %in% c("291","293","295","297","299")] == "Tumor")).
+stopifnot(all(md$group[md$sample %in% c("291","293","295","297","299")] == "Tumor"))
 stopifnot(all(c(sample_col, "group", "cell_type") %in% colnames(md)))
 cnt <- GetAssayData(combined, assay = "RNA", layer = "counts")       # raw counts, genes x cells
 rm(combined); gc()
