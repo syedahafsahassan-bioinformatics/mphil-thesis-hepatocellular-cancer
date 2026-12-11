@@ -20,8 +20,7 @@ bioc_pkgs <- c(
   # monocle3 dependencies
   "BiocGenerics", "DelayedArray", "DelayedMatrixStats", "lme4", "S4Vectors",
   "SingleCellExperiment", "SummarizedExperiment", "batchelor", "HDF5Array",
-  "ggrastr", "terra", "edgeR", "scDblFinder", "celda", "survival", "survminer"
-  ,gh("DoubletFinder", "chris-mcginnis-ucsf/DoubletFinder")  
+  "ggrastr", "terra", "edgeR", "scDblFinder", "celda", "survival", "survminer"  
 )
 
 need_cran <- setdiff(cran_pkgs, rownames(installed.packages()))
@@ -712,7 +711,7 @@ g <- grid.arrange(plot_roc(A$pr$RandomForest, "Random Forest"), plot_roc(A$pr$La
 ggsave(P("figures", "Fig4_Validation_ROC_matched_genes.pdf"), g, width = 12, height = 4, dpi = 300)
 cat("Done.\n")
 # =============================================================================
-# 06_scrna_processing_and_annotation.R   (replaces 06, 06b and 06c)
+# 06_scrna_processing_and_annotation.R   
 # GSE299340 single-cell workflow, in four steps:
 #   0. tumour/normal labels from the GEO sample descriptions -> data/metadata/GSE299340_sample_groups.csv
 #   1. loading, QC, normalisation, Harmony, clustering, t-SNE, markers, SingleR (per cell)
@@ -1314,7 +1313,7 @@ pheatmap(avg, scale = "row", color = colorRampPalette(c("#4575B4", "white", "#D7
 dev.off()
 cat("Done.\n")
 # =============================================================================
-# 12_pseudobulk_hub_genes.R
+# 10_pseudobulk_hub_genes.R
 # Sample-level (pseudobulk) Tumour vs Normal test for the three hub genes.
 #
 # Why: cell-level Wilcoxon tests (script 09) treat cells as independent, but cells are
