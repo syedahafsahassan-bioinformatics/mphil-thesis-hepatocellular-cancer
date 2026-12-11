@@ -40,8 +40,7 @@ Raw data, `.rds` and `.RData` objects are not in this repository. Raw data are d
 | `07_hub_genes_immune.R` | Hub gene selection |
 | `08_immune_infiltration_immune.R` | MCP-counter, CIBERSORTx, correlations |
 | `09_hubgene_scRNA_pseudotime_immune.R` | Single-cell hub-gene statistics and Monocle3 pseudotime |
-| `12_pseudobulk_hub_genes.R` | Sample-level (pseudobulk, edgeR) check |
-| `13_figures_corrected_labels.R` | Group-dependent tables and figures (Fig 10B, Figure 4.29) |
+| `10_pseudobulk_hub_genes.R` | Sample-level (pseudobulk, edgeR) check |
 
 Settings (paths, seed, WGCNA parameters) are in `config.R`. Helper functions are in `R/utils.R`.
 Run each script in a fresh R session, in the order above. CIBERSORTx (script 08) is run on the CIBERSORTx web site: upload `results/HCC_CIBERSORTx_input.txt` and save the output as `results/CIBERSORTx_Job1_Results.csv`.
@@ -52,13 +51,13 @@ Run each script in a fresh R session, in the order above. CIBERSORTx (script 08)
 - **Validation is exploratory.** Only genes that could be matched between TCGA and GSE77509 were used (1,026 of 1,098). No value is assigned to unmatched genes. The AUC values are not evidence that the model will generalise to other cohorts.
 - **Pipeline independence.** WGCNA and module selection used the full TCGA cohort before the 70:30 split, so the pipeline is not fully independent of the test samples.
 - **Single-cell labels.** Tumour/normal labels of GSE299340 come from the GEO sample descriptions (`data/metadata/GSE299340_sample_groups.csv`). The ten samples are paired samples from five patients. Four of the labels in an earlier version of the object were wrong and were corrected; every tumour-versus-normal single-cell result was recomputed.
-- **Cell-level statistics are exploratory.** Wilcoxon tests treat cells as independent although they are nested within 10 samples. The sample-level pseudobulk analysis (script 12) has limited power (5 vs 4 or 5 samples per group).
+- **Cell-level statistics are exploratory.** Wilcoxon tests treat cells as independent although they are nested within 10 samples. The sample-level pseudobulk analysis (script 10) has limited power (5 vs 4 or 5 samples per group).
 - **Pseudotime is an inferred ordering.** It is not experimental time and depends on the chosen root and settings.
 - **Single-cell cell counts.** 81,801 droplets in the matrices; 80,065 with at least 200 genes; 70,608 after quality control; 16 clusters (30 principal components, 20 Harmony dimensions, resolution 0.3). Per-sample counts: `GSE299340_QC_cell_counts.csv`.
 
 ## Provenance
 
-The analysis scripts were consolidated and renamed on 20 October 2026, after the intermediate objects (WGCNA network, machine-learning models, annotated single-cell object) had been created. These objects were not regenerated. Single-cell settings that could not be recovered from scripts were read from the saved object and are listed in `GSE299340_object_settings.txt` on Zenodo. Scripts 05, 12 and 13 were written during the thesis revision and run on the saved objects. Script 06 documents the single-cell workflow with the settings read from the saved object; it was not re-run, because that would replace the object behind the reported results. The TCGA expression file used for the comparisons and hub-gene correlations (421 samples) was regenerated after the network and the immune estimates (423 samples) were made. Trajectory outputs (Monocle3 object, graph-test table and Figures 11A to 11D) come from one run on 1 November 2026 (`trajectory_file_timestamps.csv`). An exploratory reclustering of myeloid cells was not retained because it could not be traced to an executed script.
+The analysis scripts were consolidated and renamed on 20 October 2026, after the intermediate objects (WGCNA network, machine-learning models, annotated single-cell object) had been created. These objects were not regenerated. Single-cell settings that could not be recovered from scripts were read from the saved object and are listed in `GSE299340_object_settings.txt` on Zenodo. Scripts 05, 10 and 13 were written during the thesis revision and run on the saved objects. Script 06 documents the single-cell workflow with the settings read from the saved object; it was not re-run, because that would replace the object behind the reported results. The TCGA expression file used for the comparisons and hub-gene correlations (421 samples) was regenerated after the network and the immune estimates (423 samples) were made. Trajectory outputs (Monocle3 object, graph-test table and Figures 11A to 11D) come from one run on 1 November 2026 (`trajectory_file_timestamps.csv`). An exploratory reclustering of myeloid cells was not retained because it could not be traced to an executed script.
 
 ## Software
 
@@ -69,7 +68,7 @@ Note: the enrichment network figures in script 03 failed with ggplot2 4.0.4 (ele
 ## Repository layout
 
 ```
-scripts/      analysis scripts (00-09, 12, 13) and config.R
+scripts/      analysis scripts (00-10) and config.R
 R/utils.R     helper functions
 data/metadata/GSE299340_sample_groups.csv   tumour/normal labels from GEO
 README.md
