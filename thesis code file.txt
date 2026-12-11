@@ -81,14 +81,18 @@ saveRDS(clinical_data, P("rds", "TCGA_LIHC_clinical.rds"))
 # ---- 3. GSE77509 (validation) ----------------------------------------------
 gse77509 <- getGEO("GSE77509", GSEMatrix = TRUE, getGPL = TRUE,
                    destdir = P("data/raw"))[[1]]
-untar(list.files(P("data/raw","GSE77509"), pattern = "RAW\\.tar$", full.names = TRUE), exdir = P("data/raw","GSE77509","raw"))
 cat("GSE77509:", nrow(exprs(gse77509)), "features x", ncol(exprs(gse77509)), "samples\n")
-if (nrow(exprs(gse77509)) == 0) {
-  message("GSE77509 files unpacked; 05_validation_GSE77509_matched.R reads them.")
-  getGEOSuppFiles("GSE77509", makeDirectory = TRUE, baseDir = P("data/raw"))
-  message("Open D:/Bioinfo/data/raw/GSE77509 and tell me the file name; 05_validation.R must read it.")
-}
 saveRDS(gse77509, P("rds", "GSE77509_eset.rds"))
+
+# the expression values are in the per-sample supplementary files (RAW.tar); script 05 reads them
+tar_f <- list.files(P("data/raw", "GSE77509"), pattern = "RAW\\.tar$", full.names = TRUE)
+if (!length(tar_f)) {
+  getGEOSuppFiles("GSE77509", makeDirectory = TRUE, baseDir = P("data/raw"))
+  tar_f <- list.files(P("data/raw", "GSE77509"), pattern = "RAW\\.tar$", full.names = TRUE)
+}
+stopifnot(length(tar_f) == 1)
+untar(tar_f, exdir = P("data/raw", "GSE77509", "raw"))
+message("GSE77509 files unpacked; 05_validation_GSE77509_matched.R reads them.")
 
 # ---- 4. GSE299340 single-cell RAW.tar ---------------------------------------
 sc_dir  <- P("data/raw", "GSE299340")
